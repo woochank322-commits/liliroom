@@ -71,6 +71,9 @@ REDIS_AUTH_KEY_PREFIX = "velvet:auth:verified"
 auth_lock = Lock()
 
 ALLOWED_BIRTH_YEARS = set(range(2000, 2011))
+COMPANION_EMOJI = "🪐"
+COMPANION_TOKENS = {"동반", "동반자", "동반유", "동반있음", "유", "있음", "o", "yes"}
+NEGATIVE_COMPANION_TOKENS = {"무", "없음", "불가", "안함", "안 함", "x", "no", "n"}
 
 redis_client = None
 if UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN:
@@ -153,7 +156,7 @@ KOREAN_NUMBER_MAP = {
 }
 
 # user_id별 수집 정보 저장소:
-# {user_id: {"nickname": ..., "gender": ..., "age_or_year": ..., "complete": bool}}
+# {user_id: {"nickname": ..., "gender": ..., "age_or_year": ..., "companion": bool, "complete": bool}}
 collected_profiles: dict[str, dict] = {}
 profile_lock = Lock()
 
@@ -240,7 +243,7 @@ def is_admin(user_id: str | None) -> bool:
 
 
 def extract_two_char_nick(raw_nick: str) -> str:
-    """풀닉네임(예: 맹구_¹⁶💫)이나 공백이 섞인 문자열에서 앞의 두 글자 닉네임만 추출"""
+    """풀닉네임(예: 하나_²²🌪️)이나 공백이 섞인 문자열에서 앞의 두 글자 닉네임만 추출"""
     cleaned = (raw_nick or "").strip()
     if "_" in cleaned:
         cleaned = cleaned.split("_", 1)[0].strip()
@@ -248,6 +251,22 @@ def extract_two_char_nick(raw_nick: str) -> str:
     if chars:
         return "".join(chars[:2])
     return cleaned[:2]
+
+
+def _is_companion_flag(token: str) -> bool:
+    t = (token or "").strip().lower()
+    if not t:
+        return False
+    return t in COMPANION_TOKENS or "동반" in t
+
+
+def _parse_companion_value(raw_val: str) -> bool:
+    val = (raw_val or "").strip().lower()
+    if not val:
+        return False
+    if val in NEGATIVE_COMPANION_TOKENS or val.startswith("무") or "없음" in val:
+        return False
+    return _is_companion_flag(val)
 
 
 def _infer_birth_year(age_or_year: str, now_kst: datetime) -> int | None:
@@ -295,6 +314,11 @@ def is_allowed_birth_year(age_or_year: str, now_kst: datetime | None = None) -> 
     return birth_year in ALLOWED_BIRTH_YEARS
 
 
+def _is_male(gender_text: str) -> bool:
+    g = (gender_text or "").strip().lower()
+    return any(k in g for k in ("남", "남성", "남자", "m", "male"))
+
+
 def update_collected_info(user_id: str, text: str) -> tuple[bool, bool]:
     if not user_id or not text:
         return False, True
@@ -302,6 +326,8 @@ def update_collected_info(user_id: str, text: str) -> tuple[bool, bool]:
     nick_match = re.search(r"(?:사용할\s*두글자\s*닉네임|닉네임)\s*[:：]\s*([^\n]+)", text)
     gender_match = re.search(r"성별\s*[:：]\s*([^\n]+)", text)
     age_match = re.search(r"(?:나이\s*(?:\(\s*년생\s*\)|년생)?|년생)\s*[:：]\s*([^\n]+)", text)
+    companion_match = re.search(r"동반\s*유\s*/\s*무\s*[:：]\s*([^\n]+)", text)
+    companion_name_match = re.search(r"있다면\s*이름\s*[:：]\s*([^\n]+)", text)
 
     matched_any = False
     with profile_lock:
@@ -315,6 +341,18 @@ def update_collected_info(user_id: str, text: str) -> tuple[bool, bool]:
         if age_match and age_match.group(1).strip():
             current["age_or_year"] = age_match.group(1).strip()
             matched_any = True
+
+        male_flag = _is_male(current.get("gender", ""))
+        if companion_match and companion_match.group(1).strip():
+            c_val = companion_match.group(1).strip()
+            current["companion"] = _parse_companion_value(c_val) and male_flag
+        elif companion_name_match and companion_name_match.group(1).strip():
+            c_name = companion_name_match.group(1).strip()
+            if _parse_companion_value(c_name):
+                current["companion"] = male_flag
+
+        if not male_flag:
+            current["companion"] = False
 
         has_cert_marker = (
             "𝑬𝒕𝒉𝒆𝒓𝒆𝒂𝒍 인증서" in text
@@ -364,24 +402,29 @@ def _infer_age_number(age_or_year: str, now_kst: datetime) -> int | None:
 
 
 def _gender_emoji(gender_text: str) -> str:
-    g = (gender_text or "").strip().lower()
-    if any(k in g for k in ("여", "녀", "여성", "여자", "f", "female")):
-        return "💫"
-    if any(k in g for k in ("남", "남성", "남자", "m", "male")):
+    if _is_male(gender_text):
         return "🌪️"
     return "💫"
+
+
+def _resolve_badge_emoji(gender: str = "", companion: bool = False) -> str:
+    """동반 조건(🪐)은 남성 멤버에게만 적용"""
+    if companion and _is_male(gender):
+        return COMPANION_EMOJI
+    return _gender_emoji(gender)
 
 
 def build_formatted_nickname(
     nickname: str,
     gender: str = "",
     age_or_year: str = "",
+    companion: bool = False,
     now_kst: datetime | None = None,
 ) -> str:
-    """두글자 닉네임 + 성별 이모지 + 윗첨자 나이 조합 생성기"""
+    """두글자 닉네임 + (남성 동반 시 🪐 / 그 외 성별 이모지) + 윗첨자 나이 조합 생성기"""
     ref = now_kst or get_now_kst()
     clean_nick = extract_two_char_nick(nickname) or "멤버"
-    emoji = _gender_emoji(gender)
+    emoji = _resolve_badge_emoji(gender=gender, companion=companion)
     age_num = _infer_age_number(age_or_year, ref)
 
     if age_num is not None:
@@ -391,16 +434,24 @@ def build_formatted_nickname(
 
 
 def generate_nickname_from_input(raw_input: str, now_kst: datetime | None = None) -> str | None:
-    """한 줄짜리 '맹구 여 16' 또는 '맹구, 여, 16' 입력 -> '맹구_¹⁶💫' 생성"""
+    """한 줄짜리 '하나 남 22' 또는 '하나 남 22 동반' 입력 -> '하나_²²🌪️' / '하나_²²🪐' 생성"""
     if not raw_input or "\n" in raw_input.strip():
         return None
     parts = [p.strip() for p in re.split(r"[\s,/|]+", raw_input.strip()) if p.strip()]
-    if len(parts) != 3:
+    if len(parts) not in (3, 4):
         return None
 
     nick = extract_two_char_nick(parts[0])
     gender = parts[1]
     age_or_year = parts[2]
+    companion = False
+
+    if len(parts) == 4:
+        if _parse_companion_value(parts[3]):
+            companion = True
+        else:
+            return None
+
     if not nick or not gender or not age_or_year:
         return None
     if not re.fullmatch(r"[가-힣A-Za-z0-9]{1,4}", parts[0]):
@@ -414,6 +465,7 @@ def generate_nickname_from_input(raw_input: str, now_kst: datetime | None = None
         nickname=nick,
         gender=gender,
         age_or_year=age_or_year,
+        companion=companion,
         now_kst=now_kst,
     )
 
@@ -690,6 +742,7 @@ def handle_audio_message(event):
         nickname=prof.get("nickname") or "멤버",
         gender=prof.get("gender") or "",
         age_or_year=age_or_year,
+        companion=bool(prof.get("companion")),
         now_kst=now_kst,
     )
     approve_member(chat_id, generated_nick, user_id or "voice_auto")
@@ -728,11 +781,17 @@ def handle_message(event):
     if text == "/닉네임" or text.startswith("/닉네임 "):
         raw_gen_input = text[4:].strip()
         if not raw_gen_input:
-            reply_text(event.reply_token, "사용법: /닉네임 닉네임 성별 나이(년생)\n예: /닉네임 맹구 여 16")
+            reply_text(
+                event.reply_token,
+                "사용법: /닉네임 닉네임 성별 나이(년생) [동반(남성 전용)]\n예: /닉네임 하나 남 22 동반",
+            )
             return
         created = generate_nickname_from_input(raw_gen_input, now_kst=get_now_kst())
         if not created:
-            reply_text(event.reply_token, "형식이 올바르지 않습니다. 예: /닉네임 맹구 여 16")
+            reply_text(
+                event.reply_token,
+                "형식이 올바르지 않습니다. 예: /닉네임 하나 남 22 동반",
+            )
             return
         reply_text(event.reply_token, created)
         return
@@ -743,9 +802,21 @@ def handle_message(event):
             return
 
         raw_target = text[3:].strip()
-        two_char_nick = extract_two_char_nick(raw_target)
+        tokens = [t.strip() for t in raw_target.split() if t.strip()]
+        if not tokens:
+            reply_text(event.reply_token, "사용법: /승인 두글자닉네임 [동반]\n예: /승인 하나 동반")
+            return
+
+        companion_override = False
+        if len(tokens) >= 2 and _parse_companion_value(tokens[-1]):
+            companion_override = True
+            raw_nick_part = " ".join(tokens[:-1])
+        else:
+            raw_nick_part = " ".join(tokens)
+
+        two_char_nick = extract_two_char_nick(raw_nick_part)
         if not two_char_nick:
-            reply_text(event.reply_token, "사용법: /승인 두글자닉네임\n예: /승인 맹구")
+            reply_text(event.reply_token, "사용법: /승인 두글자닉네임 [동반]\n예: /승인 하나 동반")
             return
 
         prof = find_collected_profile_by_nick(two_char_nick)
@@ -765,6 +836,7 @@ def handle_message(event):
             nickname=two_char_nick,
             gender=prof.get("gender") or "",
             age_or_year=age_or_year,
+            companion=companion_override or bool(prof.get("companion")),
             now_kst=get_now_kst(),
         )
         approve_member(chat_id, formatted_nick, user_id)
