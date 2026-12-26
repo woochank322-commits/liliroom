@@ -70,7 +70,7 @@ AUTH_STORE_PATH = "/tmp/auth_verified_members.json"
 REDIS_AUTH_KEY_PREFIX = "velvet:auth:verified"
 auth_lock = Lock()
 
-ALLOWED_BIRTH_YEARS = set(range(2000, 2011))
+ALLOWED_BIRTH_YEARS = set(range(2000, 2012))
 COMPANION_EMOJI = "🪐"
 COMPANION_TOKENS = {"동반", "동반자", "동반유", "동반있음", "유", "있음", "o", "yes"}
 NEGATIVE_COMPANION_TOKENS = {"무", "없음", "불가", "안함", "안 함", "x", "no", "n"}
@@ -117,7 +117,7 @@ AUTH_COMPLETE_MESSAGE = (
     "모두 완료시 방 나가기 해주세요."
 )
 
-AGE_RESTRICTED_MESSAGE = "00 ~ 10년생만 입장할 수 있습니다."
+AGE_RESTRICTED_MESSAGE = "00 ~ 11년생만 입장할 수 있습니다."
 ADMIN_ONLY_MESSAGE = "⛔ 관리자만 사용 가능합니다."
 
 MY_ID_TRIGGERS = {"/내아이디", "내아이디"}
@@ -155,8 +155,6 @@ KOREAN_NUMBER_MAP = {
     "쉰": 50,
 }
 
-# user_id별 수집 정보 저장소:
-# {user_id: {"nickname": ..., "gender": ..., "age_or_year": ..., "companion": bool, "complete": bool}}
 collected_profiles: dict[str, dict] = {}
 profile_lock = Lock()
 
@@ -243,7 +241,6 @@ def is_admin(user_id: str | None) -> bool:
 
 
 def extract_two_char_nick(raw_nick: str) -> str:
-    """풀닉네임(예: 하나_²²🌪️)이나 공백이 섞인 문자열에서 앞의 두 글자 닉네임만 추출"""
     cleaned = (raw_nick or "").strip()
     if "_" in cleaned:
         cleaned = cleaned.split("_", 1)[0].strip()
@@ -290,11 +287,11 @@ def _infer_birth_year(age_or_year: str, now_kst: datetime) -> int | None:
     if m_num:
         raw_digits = m_num.group(0)
         val = int(m_num.group(1))
-        if raw_digits.startswith("0") and 0 <= val <= 10:
+        if raw_digits.startswith("0") and 0 <= val <= 11:
             return 2000 + val
-        if 0 <= val <= 10:
+        if 0 <= val <= 11:
             return 2000 + val
-        if 11 <= val <= 99:
+        if 12 <= val <= 99:
             return now_kst.year - val + 1
 
     m_age = re.search(r"(\d{1,2})\s*(?:살|세)", text)
@@ -380,7 +377,6 @@ def update_collected_info(user_id: str, text: str) -> tuple[bool, bool]:
 
 
 def find_collected_profile_by_nick(two_char_nick: str) -> dict | None:
-    """수집된 인증서 프로필 중 두글자 닉네임이 일치하는 최신 프로필 조회"""
     target = extract_two_char_nick(two_char_nick)
     if not target:
         return None
@@ -408,7 +404,6 @@ def _gender_emoji(gender_text: str) -> str:
 
 
 def _resolve_badge_emoji(gender: str = "", companion: bool = False) -> str:
-    """동반 조건(🪐)은 남성 멤버에게만 적용"""
     if companion and _is_male(gender):
         return COMPANION_EMOJI
     return _gender_emoji(gender)
@@ -421,7 +416,6 @@ def build_formatted_nickname(
     companion: bool = False,
     now_kst: datetime | None = None,
 ) -> str:
-    """두글자 닉네임 + (남성 동반 시 🪐 / 그 외 성별 이모지) + 윗첨자 나이 조합 생성기"""
     ref = now_kst or get_now_kst()
     clean_nick = extract_two_char_nick(nickname) or "멤버"
     emoji = _resolve_badge_emoji(gender=gender, companion=companion)
@@ -434,7 +428,6 @@ def build_formatted_nickname(
 
 
 def generate_nickname_from_input(raw_input: str, now_kst: datetime | None = None) -> str | None:
-    """한 줄짜리 '하나 남 22' 또는 '하나 남 22 동반' 입력 -> '하나_²²🌪️' / '하나_²²🪐' 생성"""
     if not raw_input or "\n" in raw_input.strip():
         return None
     parts = [p.strip() for p in re.split(r"[\s,/|]+", raw_input.strip()) if p.strip()]
