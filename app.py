@@ -115,6 +115,7 @@ AUTH_COMPLETE_MESSAGE = (
 )
 
 AGE_RESTRICTED_MESSAGE = "00 ~ 10년생만 입장할 수 있습니다."
+ADMIN_ONLY_MESSAGE = "⛔ 관리자만 사용 가능합니다."
 
 MY_ID_TRIGGERS = {"/내아이디", "내아이디"}
 STATUS_TRIGGERS = {"/인증현황", "인증현황"}
@@ -151,7 +152,8 @@ KOREAN_NUMBER_MAP = {
     "쉰": 50,
 }
 
-# user_id별 수집 정보 저장소: {user_id: {"nickname": ..., "gender": ..., "age_or_year": ...}}
+# user_id별 수집 정보 저장소:
+# {user_id: {"nickname": ..., "gender": ..., "age_or_year": ..., "complete": bool}}
 collected_profiles: dict[str, dict] = {}
 profile_lock = Lock()
 
@@ -237,18 +239,28 @@ def is_admin(user_id: str | None) -> bool:
     return user_id in ADMIN_USER_IDS
 
 
+def extract_two_char_nick(raw_nick: str) -> str:
+    """풀닉네임(예: 맹구_¹⁶💫)이나 공백이 섞인 문자열에서 앞의 두 글자 닉네임만 추출"""
+    cleaned = (raw_nick or "").strip()
+    if "_" in cleaned:
+        cleaned = cleaned.split("_", 1)[0].strip()
+    # 이모지 및 특수문자 제거 후 한글/영문/숫자 기준 최대 2글자 추출
+    chars = re.findall(r"[가-힣A-Za-z0-9]", cleaned)
+    if chars:
+        return "".join(chars[:2])
+    return cleaned[:2]
+
+
 def _infer_birth_year(age_or_year: str, now_kst: datetime) -> int | None:
     if not age_or_year:
         return None
 
     text = age_or_year.strip()
 
-    # 1. 4자리 연도 (예: 2008, 2000, 2010)
     m4 = re.search(r"\b(19\d{2}|20\d{2})\b", text)
     if m4:
         return int(m4.group(1))
 
-    # 2. '08년생', '08 년생'처럼 '년생'이 명시된 두 자리
     m2 = re.search(r"(?<!\d)(\d{2})\s*년생?", text)
     if m2:
         yy = int(m2.group(1))
@@ -256,23 +268,17 @@ def _infer_birth_year(age_or_year: str, now_kst: datetime) -> int | None:
         century = 2000 if yy <= current_yy + 1 else 1900
         return century + yy
 
-    # 3. 숫자만 단독 입력된 경우 (예: "08", "19", "16")
     m_num = re.fullmatch(r"0?(\d{1,2})", text)
     if m_num:
         raw_digits = m_num.group(0)
         val = int(m_num.group(1))
-
-        # 앞자리 0이 붙거나 0~10 범위일 때 00~10년생으로 우선 해석
         if raw_digits.startswith("0") and 0 <= val <= 10:
             return 2000 + val
         if 0 <= val <= 10:
             return 2000 + val
-
-        # 11 이상은 나이로 간주해 출생연도 역산
         if 11 <= val <= 99:
             return now_kst.year - val + 1
 
-    # 4. '19살', '19세' 등 나이 표기
     m_age = re.search(r"(\d{1,2})\s*(?:살|세)", text)
     if m_age:
         val = int(m_age.group(1))
@@ -302,7 +308,7 @@ def update_collected_info(user_id: str, text: str) -> tuple[bool, bool]:
     with profile_lock:
         current = dict(collected_profiles.get(user_id, {}))
         if nick_match and nick_match.group(1).strip():
-            current["nickname"] = nick_match.group(1).strip()
+            current["nickname"] = extract_two_char_nick(nick_match.group(1).strip())
             matched_any = True
         if gender_match and gender_match.group(1).strip():
             current["gender"] = gender_match.group(1).strip()
@@ -310,15 +316,22 @@ def update_collected_info(user_id: str, text: str) -> tuple[bool, bool]:
         if age_match and age_match.group(1).strip():
             current["age_or_year"] = age_match.group(1).strip()
             matched_any = True
-        if current:
+
+        has_cert_marker = (
+            "𝑬𝒕𝒉𝒆𝒓𝒆𝒂𝒍 인증서" in text
+            or "Ethereal 인증서" in text
+            or "동반 유 / 무" in text
+        )
+        detected = matched_any or has_cert_marker
+
+        if detected and current:
+            current["complete"] = bool(
+                current.get("nickname")
+                and current.get("gender")
+                and current.get("age_or_year")
+            )
             collected_profiles[user_id] = current
 
-    has_cert_marker = (
-        "𝑬𝒕𝒉𝒆𝒓𝒆𝒂𝒍 인증서" in text
-        or "Ethereal 인증서" in text
-        or "동반 유 / 무" in text
-    )
-    detected = matched_any or has_cert_marker
     if not detected:
         return False, True
 
@@ -327,6 +340,21 @@ def update_collected_info(user_id: str, text: str) -> tuple[bool, bool]:
         return True, False
 
     return True, True
+
+
+def find_collected_profile_by_nick(two_char_nick: str) -> dict | None:
+    """수집된 인증서 프로필 중 두글자 닉네임이 일치하는 최신 프로필 조회"""
+    target = extract_two_char_nick(two_char_nick)
+    if not target:
+        return None
+    with profile_lock:
+        for uid, prof in reversed(list(collected_profiles.items())):
+            stored_nick = extract_two_char_nick(prof.get("nickname") or "")
+            if stored_nick == target:
+                copied = dict(prof)
+                copied["user_id"] = uid
+                return copied
+    return None
 
 
 def _infer_age_number(age_or_year: str, now_kst: datetime) -> int | None:
@@ -351,8 +379,9 @@ def build_formatted_nickname(
     age_or_year: str = "",
     now_kst: datetime | None = None,
 ) -> str:
+    """두글자 닉네임 + 성별 이모지 + 윗첨자 나이 조합 생성기"""
     ref = now_kst or get_now_kst()
-    clean_nick = (nickname or "멤버").strip()
+    clean_nick = extract_two_char_nick(nickname) or "멤버"
     emoji = _gender_emoji(gender)
     age_num = _infer_age_number(age_or_year, ref)
 
@@ -360,6 +389,28 @@ def build_formatted_nickname(
         sup_age = str(age_num).translate(SUPERSCRIPT_MAP)
         return f"{clean_nick}_{sup_age}{emoji}"
     return f"{clean_nick}{emoji}"
+
+
+def generate_nickname_from_input(raw_input: str, now_kst: datetime | None = None) -> str | None:
+    """예: '맹구 여 16' 또는 '맹구, 여, 16' 입력 -> '맹구_¹⁶💫' 생성"""
+    if not raw_input:
+        return None
+    parts = [p.strip() for p in re.split(r"[\s,/|]+", raw_input.strip()) if p.strip()]
+    if len(parts) < 3:
+        return None
+
+    nick = extract_two_char_nick(parts[0])
+    gender = parts[1]
+    age_or_year = " ".join(parts[2:])
+    if not nick or not gender or not age_or_year:
+        return None
+
+    return build_formatted_nickname(
+        nickname=nick,
+        gender=gender,
+        age_or_year=age_or_year,
+        now_kst=now_kst,
+    )
 
 
 def _parse_korean_number(token: str) -> int | None:
@@ -669,16 +720,49 @@ def handle_message(event):
             )
         return
 
-    if text.startswith("/승인 "):
+    # 닉네임 생성기 명령어 (예: /닉네임 맹구 여 16)
+    if text == "/닉네임" or text.startswith("/닉네임 "):
+        raw_gen_input = text[4:].strip()
+        if not raw_gen_input:
+            reply_text(event.reply_token, "사용법: /닉네임 닉네임 성별 나이(년생)\n예: /닉네임 맹구 여 16")
+            return
+        created = generate_nickname_from_input(raw_gen_input, now_kst=get_now_kst())
+        if not created:
+            reply_text(event.reply_token, "형식이 올바르지 않습니다. 예: /닉네임 맹구 여 16")
+            return
+        reply_text(event.reply_token, created)
+        return
+
+    if text == "/승인" or text.startswith("/승인 "):
         if not admin_user:
-            if is_direct_chat:
-                reply_text(event.reply_token, "⛔ 이 명령어는 관리자만 사용할 수 있습니다.")
+            reply_text(event.reply_token, ADMIN_ONLY_MESSAGE)
             return
-        raw_target = text[4:].strip()
-        if not raw_target:
-            reply_text(event.reply_token, "사용법: /승인 닉네임")
+
+        raw_target = text[3:].strip()
+        two_char_nick = extract_two_char_nick(raw_target)
+        if not two_char_nick:
+            reply_text(event.reply_token, "사용법: /승인 두글자닉네임\n예: /승인 맹구")
             return
-        formatted_nick = build_formatted_nickname(raw_target)
+
+        prof = find_collected_profile_by_nick(two_char_nick)
+        if not prof or not prof.get("complete"):
+            reply_text(
+                event.reply_token,
+                f"⚠️ '{two_char_nick}'의 인증서 정보가 수집되지 않았습니다.\n인증서를 먼저 받아 정보를 수집한 뒤 /승인 {two_char_nick}을 사용해 주세요.",
+            )
+            return
+
+        age_or_year = prof.get("age_or_year") or ""
+        if age_or_year and not is_allowed_birth_year(age_or_year, now_kst=get_now_kst()):
+            reply_text(event.reply_token, AGE_RESTRICTED_MESSAGE)
+            return
+
+        formatted_nick = build_formatted_nickname(
+            nickname=two_char_nick,
+            gender=prof.get("gender") or "",
+            age_or_year=age_or_year,
+            now_kst=get_now_kst(),
+        )
         total = approve_member(chat_id, formatted_nick, user_id)
         reply_messages(
             event.reply_token,
@@ -691,6 +775,7 @@ def handle_message(event):
 
     if text in STATUS_TRIGGERS:
         if not is_direct_chat and not admin_user:
+            reply_text(event.reply_token, ADMIN_ONLY_MESSAGE)
             return
         items = get_approved_list(chat_id)
         if not items:
@@ -706,14 +791,19 @@ def handle_message(event):
 
     if text in RESET_TRIGGERS:
         if not admin_user:
-            if is_direct_chat:
-                reply_text(event.reply_token, "⛔ 이 명령어는 관리자만 사용할 수 있습니다.")
+            reply_text(event.reply_token, ADMIN_ONLY_MESSAGE)
             return
         removed = reset_approved_list(chat_id)
         reply_text(
             event.reply_token,
             f"🗑️ 오늘 인증 승인 기록이 초기화되었습니다. ({removed}건 삭제)",
         )
+        return
+
+    # 닉네임 생성기 단독 입력(예: "맹구 여 16") 지원
+    standalone_nick = generate_nickname_from_input(text, now_kst=get_now_kst())
+    if standalone_nick:
+        reply_text(event.reply_token, standalone_nick)
         return
 
     detected, allowed = update_collected_info(user_id, text)
