@@ -241,18 +241,39 @@ def _infer_birth_year(age_or_year: str, now_kst: datetime) -> int | None:
     if not age_or_year:
         return None
 
-    m4 = re.search(r"\b(19\d{2}|20\d{2})\b", age_or_year)
+    text = age_or_year.strip()
+
+    # 1. 4자리 연도 (예: 2008, 2000, 2010)
+    m4 = re.search(r"\b(19\d{2}|20\d{2})\b", text)
     if m4:
         return int(m4.group(1))
 
-    m2 = re.search(r"(?<!\d)(\d{2})\s*년생?", age_or_year)
+    # 2. '08년생', '08 년생'처럼 '년생'이 명시된 두 자리
+    m2 = re.search(r"(?<!\d)(\d{2})\s*년생?", text)
     if m2:
         yy = int(m2.group(1))
         current_yy = now_kst.year % 100
         century = 2000 if yy <= current_yy + 1 else 1900
         return century + yy
 
-    m_age = re.search(r"(\d{1,2})\s*(?:살|세)?", age_or_year)
+    # 3. 숫자만 단독 입력된 경우 (예: "08", "19", "16")
+    m_num = re.fullmatch(r"0?(\d{1,2})", text)
+    if m_num:
+        raw_digits = m_num.group(0)
+        val = int(m_num.group(1))
+
+        # 앞자리 0이 붙거나 0~10 범위일 때 00~10년생으로 우선 해석
+        if raw_digits.startswith("0") and 0 <= val <= 10:
+            return 2000 + val
+        if 0 <= val <= 10:
+            return 2000 + val
+
+        # 11 이상은 나이로 간주해 출생연도 역산
+        if 11 <= val <= 99:
+            return now_kst.year - val + 1
+
+    # 4. '19살', '19세' 등 나이 표기
+    m_age = re.search(r"(\d{1,2})\s*(?:살|세)", text)
     if m_age:
         val = int(m_age.group(1))
         if 1 <= val <= 99:
@@ -706,3 +727,4 @@ def handle_message(event):
 if __name__ == "__main__":
     port = int(os.getenv("PORT", 8000))
     app.run(host="0.0.0.0", port=port, debug=False)
+    
