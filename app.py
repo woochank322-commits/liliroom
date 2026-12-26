@@ -244,7 +244,6 @@ def extract_two_char_nick(raw_nick: str) -> str:
     cleaned = (raw_nick or "").strip()
     if "_" in cleaned:
         cleaned = cleaned.split("_", 1)[0].strip()
-    # 이모지 및 특수문자 제거 후 한글/영문/숫자 기준 최대 2글자 추출
     chars = re.findall(r"[가-힣A-Za-z0-9]", cleaned)
     if chars:
         return "".join(chars[:2])
@@ -392,17 +391,23 @@ def build_formatted_nickname(
 
 
 def generate_nickname_from_input(raw_input: str, now_kst: datetime | None = None) -> str | None:
-    """예: '맹구 여 16' 또는 '맹구, 여, 16' 입력 -> '맹구_¹⁶💫' 생성"""
-    if not raw_input:
+    """한 줄짜리 '맹구 여 16' 또는 '맹구, 여, 16' 입력 -> '맹구_¹⁶💫' 생성"""
+    if not raw_input or "\n" in raw_input.strip():
         return None
     parts = [p.strip() for p in re.split(r"[\s,/|]+", raw_input.strip()) if p.strip()]
-    if len(parts) < 3:
+    if len(parts) != 3:
         return None
 
     nick = extract_two_char_nick(parts[0])
     gender = parts[1]
-    age_or_year = " ".join(parts[2:])
+    age_or_year = parts[2]
     if not nick or not gender or not age_or_year:
+        return None
+    if not re.fullmatch(r"[가-힣A-Za-z0-9]{1,4}", parts[0]):
+        return None
+    if gender.lower() not in {"여", "녀", "여성", "여자", "남", "남성", "남자", "f", "female", "m", "male"}:
+        return None
+    if _infer_birth_year(age_or_year, now_kst or get_now_kst()) is None:
         return None
 
     return build_formatted_nickname(
@@ -720,7 +725,6 @@ def handle_message(event):
             )
         return
 
-    # 닉네임 생성기 명령어 (예: /닉네임 맹구 여 16)
     if text == "/닉네임" or text.startswith("/닉네임 "):
         raw_gen_input = text[4:].strip()
         if not raw_gen_input:
@@ -800,18 +804,19 @@ def handle_message(event):
         )
         return
 
-    # 닉네임 생성기 단독 입력(예: "맹구 여 16") 지원
-    standalone_nick = generate_nickname_from_input(text, now_kst=get_now_kst())
-    if standalone_nick:
-        reply_text(event.reply_token, standalone_nick)
-        return
-
+    # 1. 인증서 양식/프로필 입력을 먼저 처리해 닉네임 생성기와 충돌하지 않도록 함
     detected, allowed = update_collected_info(user_id, text)
     if detected:
         if not allowed:
             reply_text(event.reply_token, AGE_RESTRICTED_MESSAGE)
             return
         reply_text(event.reply_token, GENDER_AGE_AUTH_MESSAGE)
+        return
+
+    # 2. 한 줄짜리 닉네임 생성기 단독 입력(예: "맹구 여 16") 처리
+    standalone_nick = generate_nickname_from_input(text, now_kst=get_now_kst())
+    if standalone_nick:
+        reply_text(event.reply_token, standalone_nick)
 
 
 if __name__ == "__main__":
