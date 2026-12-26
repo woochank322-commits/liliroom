@@ -767,12 +767,12 @@ def handle_message(event):
             age_or_year=age_or_year,
             now_kst=get_now_kst(),
         )
-        total = approve_member(chat_id, formatted_nick, user_id)
+        approve_member(chat_id, formatted_nick, user_id)
         reply_messages(
             event.reply_token,
             [
                 TextMessage(text=AUTH_COMPLETE_MESSAGE),
-                TextMessage(text=f"{formatted_nick} (오늘 승인 누적: {total}명)"),
+                TextMessage(text=formatted_nick),
             ],
         )
         return
@@ -804,7 +804,6 @@ def handle_message(event):
         )
         return
 
-    # 1. 인증서 양식/프로필 입력을 먼저 처리해 닉네임 생성기와 충돌하지 않도록 함
     detected, allowed = update_collected_info(user_id, text)
     if detected:
         if not allowed:
@@ -813,7 +812,6 @@ def handle_message(event):
         reply_text(event.reply_token, GENDER_AGE_AUTH_MESSAGE)
         return
 
-    # 2. 한 줄짜리 닉네임 생성기 단독 입력(예: "맹구 여 16") 처리
     standalone_nick = generate_nickname_from_input(text, now_kst=get_now_kst())
     if standalone_nick:
         reply_text(event.reply_token, standalone_nick)
