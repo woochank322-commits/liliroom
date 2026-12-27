@@ -24,6 +24,7 @@ from linebot.v3.messaging import (
 )
 from linebot.v3.webhooks import (
     AudioMessageContent,
+    ImageMessageContent,
     MemberJoinedEvent,
     MemberLeftEvent,
     MessageEvent,
@@ -71,6 +72,7 @@ REDIS_AUTH_KEY_PREFIX = "velvet:auth:verified"
 auth_lock = Lock()
 
 ALLOWED_BIRTH_YEARS = set(range(2000, 2012))
+VOICE_VERIFY_TTL_SECONDS = 1800
 COMPANION_EMOJI = "🪐"
 COMPANION_TOKENS = {"동반", "동반자", "동반유", "동반있음", "유", "있음", "o", "yes"}
 NEGATIVE_COMPANION_TOKENS = {"무", "없음", "불가", "안함", "안 함", "x", "no", "n"}
@@ -374,6 +376,43 @@ def update_collected_info(user_id: str, text: str) -> tuple[bool, bool]:
         return True, False
 
     return True, True
+
+
+def mark_voice_verified(user_id: str, now_kst: datetime):
+    if not user_id:
+        return
+    with profile_lock:
+        current = dict(collected_profiles.get(user_id, {}))
+        current["voice_verified"] = True
+        current["voice_verified_at"] = now_kst.timestamp()
+        collected_profiles[user_id] = current
+
+
+def has_valid_voice_verified(user_id: str, now_kst: datetime) -> bool:
+    if not user_id:
+        return False
+    with profile_lock:
+        current = collected_profiles.get(user_id)
+        if not current or not current.get("voice_verified"):
+            return False
+        verified_at = current.get("voice_verified_at")
+        if verified_at is None:
+            return False
+        if (now_kst.timestamp() - float(verified_at)) > VOICE_VERIFY_TTL_SECONDS:
+            current["voice_verified"] = False
+            collected_profiles[user_id] = current
+            return False
+        return True
+
+
+def consume_voice_verified(user_id: str):
+    if not user_id:
+        return
+    with profile_lock:
+        current = collected_profiles.get(user_id)
+        if current:
+            current["voice_verified"] = False
+            collected_profiles[user_id] = current
 
 
 def find_collected_profile_by_nick(two_char_nick: str) -> dict | None:
@@ -698,7 +737,6 @@ def handle_member_left(event):
 @handler.add(MessageEvent, message=AudioMessageContent)
 def handle_audio_message(event):
     source = event.source
-    chat_id = get_chat_id(source)
     user_id = getattr(source, "user_id", None) or ""
     message_id = getattr(event.message, "id", "")
     now_kst = get_now_kst()
@@ -731,6 +769,40 @@ def handle_audio_message(event):
         reply_text(event.reply_token, AGE_RESTRICTED_MESSAGE)
         return
 
+    mark_voice_verified(user_id, now_kst)
+    reply_text(
+        event.reply_token,
+        "🎙️ 음성 인증이 확인되었습니다! 이제 나이 인증 사진을 보내주시면 인증이 완료됩니다.",
+    )
+
+
+@handler.add(MessageEvent, message=ImageMessageContent)
+def handle_image_message(event):
+    source = event.source
+    source_type = getattr(source, "type", None)
+    is_direct_chat = source_type == "user"
+    chat_id = get_chat_id(source)
+    user_id = getattr(source, "user_id", None) or ""
+    now_kst = get_now_kst()
+
+    if not has_valid_voice_verified(user_id, now_kst):
+        if is_direct_chat:
+            reply_text(
+                event.reply_token,
+                "⚠️ 음성 인증이 먼저 필요합니다. 오늘 날짜와 현재 시간을 녹음해 보낸 뒤 사진을 보내주세요.",
+            )
+        return
+
+    with profile_lock:
+        prof = dict(collected_profiles.get(user_id, {}))
+
+    age_or_year = prof.get("age_or_year") or ""
+    if age_or_year and not is_allowed_birth_year(age_or_year, now_kst=now_kst):
+        consume_voice_verified(user_id)
+        reply_text(event.reply_token, AGE_RESTRICTED_MESSAGE)
+        return
+
+    consume_voice_verified(user_id)
     generated_nick = build_formatted_nickname(
         nickname=prof.get("nickname") or "멤버",
         gender=prof.get("gender") or "",
@@ -738,7 +810,7 @@ def handle_audio_message(event):
         companion=bool(prof.get("companion")),
         now_kst=now_kst,
     )
-    approve_member(chat_id, generated_nick, user_id or "voice_auto")
+    approve_member(chat_id, generated_nick, user_id or "voice_photo_auto")
 
     reply_messages(
         event.reply_token,
