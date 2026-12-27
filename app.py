@@ -779,18 +779,15 @@ def handle_audio_message(event):
 @handler.add(MessageEvent, message=ImageMessageContent)
 def handle_image_message(event):
     source = event.source
-    source_type = getattr(source, "type", None)
-    is_direct_chat = source_type == "user"
     chat_id = get_chat_id(source)
     user_id = getattr(source, "user_id", None) or ""
     now_kst = get_now_kst()
 
     if not has_valid_voice_verified(user_id, now_kst):
-        if is_direct_chat:
-            reply_text(
-                event.reply_token,
-                "⚠️ 음성 인증이 먼저 필요합니다. 오늘 날짜와 현재 시간을 녹음해 보낸 뒤 사진을 보내주세요.",
-            )
+        reply_text(
+            event.reply_token,
+            "⚠️ 음성 인증이 먼저 필요합니다. 오늘 날짜와 현재 시간을 녹음해 보낸 뒤 사진을 보내주세요.",
+        )
         return
 
     with profile_lock:
