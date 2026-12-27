@@ -772,7 +772,7 @@ def handle_audio_message(event):
     mark_voice_verified(user_id, now_kst)
     reply_text(
         event.reply_token,
-        "🎙️ 음성 인증이 확인되었습니다! 이제 나이 인증 사진을 보내주시면 인증이 완료됩니다.",
+        "음성 인증이 확인되었습니다. 이어서 나이 인증도 진행해주세요.",
     )
 
 
